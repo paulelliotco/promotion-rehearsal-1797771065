@@ -1,0 +1,14 @@
+name: Cloudflare Pages deploy
+on:
+  push:
+    branches: [staging, main]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stub deploy
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          if [[ "$MESSAGE" == *fail-deploy* ]]; then echo "Deploy failed"; exit 1; fi
+          echo "Deployed $GITHUB_SHA to $GITHUB_REF_NAME"

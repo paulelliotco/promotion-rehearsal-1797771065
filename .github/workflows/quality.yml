@@ -1,0 +1,73 @@
+name: Quality gates
+
+on:
+  pull_request:
+    branches:
+      - staging
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  required-quality:
+    name: Required quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve current target revision
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          git fetch --no-tags origin "$BASE_REF"
+          echo "BASE_SHA=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
+
+          if [[ "$BASE_REF" = feature/storybook-stack-* ]]; then
+            echo "RUN_DIFF_COVERAGE=false" >> "$GITHUB_ENV"
+          fi
+
+          if [ "$HEAD_REF" = "feature/storybook-stack-19-documentation" ]; then
+            git fetch --no-tags origin development
+            echo "COVERAGE_BASE_SHA=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
+            echo "RUN_DIFF_COVERAGE=true" >> "$GITHUB_ENV"
+          fi
+
+          # The main-to-staging promotion runs the complete coverage suite above.
+          # Do not apply the 100% changed-line gate to the entire historical
+          # promotion diff; normal feature/fix PRs keep that gate enabled.
+          if [ "$BASE_REF" = "staging" ] && [ "$HEAD_REF" = "codex/staging-first-deploy" ]; then
+            echo "RUN_DIFF_COVERAGE=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Validate PR source and target
+        shell: bash
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+
+          echo "Base branch: $BASE"
+          echo "Head branch: $HEAD"
+
+          if [ "$BASE" = "main" ]; then
+            case "$HEAD" in
+              feature/*|feat/*|fix/*|split/*|bugfix/*|chore/*|docs/*|plan/*|hotfix/*|polylane/*)
+                exit 0
+                ;;
+              *)
+                echo "Promote staging with the Promote staging to production workflow. PRs into main must come from feature/*, feat/*, fix/*, split/*, bugfix/*, chore/*, docs/*, plan/*, hotfix/*, or polylane/* branches."
+                exit 1
+                ;;
+            esac
+          fi
+

@@ -1,0 +1,67 @@
+name: Promote staging to production
+
+# Moves main to the exact staging commit, so production runs what staging
+# tested. Pushing with the deploy key bypasses the main ruleset and starts the
+# production deploy in cloudflare-pages.yml; no promotion PR or second quality run.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: promote-production
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Fast-forward main to staging
+    if: github.repository == 'paulelliotco/promotion-rehearsal-1797771065' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: staging
+          fetch-depth: 0
+          ssh-key: ${{ secrets.PROMOTE_DEPLOY_KEY }}
+
+      - name: Check staging is deployed and contains main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          git fetch --no-tags origin main
+
+          if [[ $(git rev-parse origin/main) == "$sha" ]]; then
+            echo "::error::$sha is already on main. No deploy started. Check Cloudflare Pages deploy on main and rerun the failed deployment if needed."
+            exit 1
+          fi
+
+          if ! git merge-base --is-ancestor origin/main "$sha"; then
+            echo "::error::main has commits staging lacks, usually a hotfix. Merge main into staging, let staging deploy, then promote again."
+            git log --oneline "$sha..origin/main"
+            exit 1
+          fi
+
+          # Checkout can run long after dispatch. Never take a deploy that finished in the queue.
+          requested=$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --json createdAt --jq .createdAt)
+          # Retries keep the original run order. Reject incomplete history and conflicting ties.
+          deployed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow cloudflare-pages.yml \
+            --branch staging --commit "$sha" --limit 100 --json status,conclusion,updatedAt \
+            --jq 'select(length > 0 and length < 100 and all(.[]; .status == "completed"))
+              | group_by(.updatedAt) | last
+              | select(all(.[]; .conclusion == "success")) | .[0].updatedAt')
+          if [[ -z $deployed || ! $deployed < $requested ]]; then
+            echo "::error::The latest staging deploy for $sha must succeed before promotion is requested. Check staging and start a new promotion."
+            exit 1
+          fi
+
+          echo "Promoting staging $sha to main:"
+          git log --oneline "origin/main..$sha"
+          echo "Check Cloudflare Pages deploy on main for $sha before announcing the release."
+
+      - name: Push staging to main
+        run: git push origin HEAD:refs/heads/main
